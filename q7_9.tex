@@ -1,0 +1,141 @@
+\paragraph{question 7:}
+
+We trained the VAE from questions 1--6 (latent size 32, hidden size 300) for 10 epochs with Adam
+(learning rate $10^{-3}$, batch size 128) on 50,000 MNIST training images, and kept 10,000 images
+for validation. Figure~\ref{fig:q7loss} shows the loss (the negative ELBO, in nats per image) for
+train and validation. For the Bernoulli model both curves go down together, and the validation
+loss ends at 93.9 (63.9 reconstruction + 30.0 KL). For the categorical model the train loss keeps
+going down, but the validation loss is lowest around epoch 7 and then goes up a bit, so it starts
+to overfit. The categorical loss is much higher because it has to predict one of 256 grey values
+per pixel instead of just on/off.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.48\linewidth]{loss_bernoulli.png}
+\includegraphics[width=0.48\linewidth]{loss_categorical.png}
+\caption{Train and validation loss (negative ELBO) per epoch. Left: Bernoulli output. Right: categorical output.}
+\label{fig:q7loss}
+\end{figure}
+
+Figure~\ref{fig:q7samples} shows reconstructions and samples from the Bernoulli model. For the
+reconstructions we encode a validation image, take one $z$ from $q(z|x)$ and decode it. The
+reconstructions look like the inputs: the digit and the rough shape are kept, but they are a bit
+blurry and small details (like the exact stroke width) get lost. For the samples we draw
+$z \sim N(0, I)$ and decode it. Most samples look like digits, but some are blurry or look like
+two digits mixed together. The rows with ``sampled'' pixels are noisier than the probability rows,
+because every pixel is drawn separately from its own Bernoulli distribution.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.9\linewidth]{q7_vae_bernoulli.png}
+\caption{Bernoulli VAE (latent size 32). (a) Validation images and their reconstructions, shown as
+pixel probabilities and as sampled 0/1 pixels. (b) New images decoded from $z \sim N(0, I)$.}
+\label{fig:q7samples}
+\end{figure}
+
+\paragraph{question 8*:}
+
+We trained the same Bernoulli VAE with latent size 2 for 20 epochs (other settings as in question 7).
+The final validation loss is 151.5, much higher than the 93.9 with latent size 32, because two
+numbers are not enough to store much detail about an image. To plot the latent space we encode
+all 10,000 validation images and plot the encoder mean $\mu$ for each one
+(Figure~\ref{fig:q8}a). In panel b we draw the actual images at these positions instead of dots
+(700 random images, so they do not cover each other completely).
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\linewidth]{q8_latent_space.png}
+\caption{Latent space of the VAE with latent size 2 and a standard normal prior, for the 10,000
+validation images. (a) Encoder means coloured by the true digit. (b) The same positions with the images drawn on them.}
+\label{fig:q8}
+\end{figure}
+
+The model was never given the labels, but the digits still end up in groups. The 1s form a long
+band at the top, the 7s are at the bottom, and the 0s and 6s are on the right. Digits that look
+alike overlap: 4 and 9 sit almost on top of each other, and 3, 5 and 8 overlap in the middle. In
+panel b you can also see that the position inside a group means something: along the band of 1s
+the slant of the 1 slowly changes. Almost all points lie between about $-4$ and $4$, because the KL
+term pulls $q(z|x)$ towards the $N(0, I)$ prior.
+
+\paragraph{question 9*:}
+
+We replaced the standard normal prior by a multivariate Gaussian $p(z) = N(m, S)$ where the mean
+$m$ and the covariance $S$ are learned together with the rest of the model. To make sure $S$ is
+always a valid covariance we write $S = LL^T$, where $L$ is lower triangular with a positive
+diagonal (we put the diagonal through $\exp$). All parameters start at zero, so at the start
+$m = 0$ and $L = I$, which is the old prior.
+
+\textbf{KL divergence.} The encoder still gives $q(z|x) = N(\mu, D)$ with $D = \mathrm{diag}(\sigma^2)$.
+The KL between two Gaussians in $k$ dimensions is
+\[
+\mathrm{KL}\big(N(\mu, D)\,\|\,N(m, S)\big) = \tfrac{1}{2}\Big[\mathrm{tr}(S^{-1}D) + (m-\mu)^T S^{-1}(m-\mu) - k + \log\det S - \log\det D\Big].
+\]
+With $m = 0$ and $S = I$ this becomes the formula from question 4. We use
+$\log\det S = 2\sum_i \log L_{ii}$ and $\log\det D = \sum_i \log\sigma_i^2$. We checked our
+function against \texttt{torch.distributions.kl\_divergence}; the largest difference was $7\cdot 10^{-7}$.
+
+\begin{minted}[fontsize=\scriptsize]{python}
+def prior_L(self):
+    L = torch.tril(self.prior_L_raw, diagonal=-1)
+    return L + torch.diag(torch.exp(torch.diagonal(self.prior_L_raw)))
+
+def kl_multi(mu, logvar, m, L):
+    k = mu.size(1)
+    var = torch.exp(logvar)
+    L_inv = torch.linalg.inv(L)
+    S_inv = L_inv.T @ L_inv
+    trace = (var * torch.diagonal(S_inv)).sum(dim=1)          # tr(S^-1 D)
+    diff = (m - mu) @ L_inv.T
+    mahal = (diff ** 2).sum(dim=1)                            # (m-mu)^T S^-1 (m-mu)
+    logdet_S = 2 * torch.log(torch.diagonal(L)).sum()
+    logdet_D = logvar.sum(dim=1)
+    return 0.5 * (trace + mahal - k + logdet_S - logdet_D)
+\end{minted}
+
+\textbf{Reparametrization trick.} The sampling from $q(z|x)$ does not change, because $q(z|x)$ is
+still a diagonal Gaussian: $z = \mu + \sigma \odot \epsilon$ with $\epsilon \sim N(0, I)$. What
+changes is sampling from the prior when we generate new images. Then we use
+$z = m + L\epsilon$ with $\epsilon \sim N(0, I)$, which has mean $m$ and covariance $LL^T = S$.
+Because this is written as a function of $m$ and $L$, gradients can flow to them if needed.
+
+\begin{minted}[fontsize=\scriptsize]{python}
+def sample(self, n):
+    eps = torch.randn(n, self.latent)
+    z = self.prior_mean + eps @ self.prior_L().T     # z = m + L eps
+    return self.output_dist(self.decoder(z)).sample()
+\end{minted}
+
+\textbf{Results.} We trained with latent size 2 for 20 epochs, with the same settings and the same
+train/validation split as question 8. The learned prior is
+\[
+m = \begin{pmatrix} 0.81 \\ -0.10 \end{pmatrix}, \qquad
+S = \begin{pmatrix} 4.27 & 0.16 \\ 0.16 & 16.92 \end{pmatrix},
+\]
+so the standard deviations are about 2.1 along $z_1$ and 4.1 along $z_2$, and the two directions
+are almost uncorrelated. Figure~\ref{fig:q9} shows the updated plots, with the 1 and 2 standard
+deviation contours of the learned prior.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\linewidth]{q9_latent_space.png}
+\caption{Latent space of the VAE with latent size 2 and a learned prior $N(m, S)$, for the same
+10,000 validation images as Figure~\ref{fig:q8}. Black: 1 and 2 standard deviation contours of the
+learned prior. (a) Encoder means coloured by digit. (b) The same positions with the images.}
+\label{fig:q9}
+\end{figure}
+
+\textbf{Differences.} The biggest difference is the scale. With the standard normal prior the
+points stay between about $-4$ and $4$; with the learned prior they go from about $-15$ to $12$
+along $z_2$ and are shifted to the right a little. The spread of the encoder means
+(standard deviation 2.0 along $z_1$ and 4.2 along $z_2$) is almost the same as the prior that was
+learned, so the prior has moved to fit where the data is, instead of the data being squeezed
+into $N(0, I)$. The layout itself barely changed: 1s still at the top, 7s at the bottom, 0 and 6 on
+the right, and 4/9 and 3/5/8 still overlap. The validation loss is only a bit better
+(150.5 vs.\ 151.5, and we only ran one seed for each, so this could be noise).
+
+We think the reason is that a Gaussian prior with a learned mean and covariance does not really make
+the model stronger. Any $z \sim N(m, LL^T)$ can be written as $z = m + L\epsilon$ with
+$\epsilon \sim N(0, I)$, and the first linear layer of the decoder can absorb $m$ and $L$. So the
+model with $N(0, I)$ can already do the same thing, and the learned prior mostly stretches, shifts
+and rotates the same picture. To really change the shape of the latent space you would need a prior
+that is not a single Gaussian, for example a mixture of Gaussians with one component per group.
